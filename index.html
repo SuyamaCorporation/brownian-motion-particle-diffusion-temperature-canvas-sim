@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ブラウン運動シミュレーション</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+  canvas#simCanvas { display: block; background: #020617; }
+</style>
+</head>
+<body class="bg-gray-950 text-white min-h-screen p-3">
+<div class="max-w-2xl mx-auto">
+  <h1 class="text-xl font-bold text-center mb-1 text-orange-400">ブラウン運動 粒子拡散シミュレーション</h1>
+  <p class="text-center text-xs text-gray-400 mb-3">熱運動による粒子の拡散 · 軌跡表示 · MSDリアルタイムグラフ</p>
+
+  <!-- Controls -->
+  <div class="bg-gray-800 rounded-xl p-3 mb-3 grid grid-cols-2 gap-3">
+    <div>
+      <label class="text-xs text-gray-400">粒子数 <span id="numParticlesVal" class="text-orange-400">50</span></label>
+      <input type="range" id="sliderParticles" min="1" max="500" value="50" step="1" class="w-full accent-orange-500" aria-label="粒子数">
+    </div>
+    <div>
+      <label class="text-xs text-gray-400">温度 T <span id="tempVal" class="text-red-400">1.0</span></label>
+      <input type="range" id="sliderTemp" min="0.1" max="5.0" step="0.1" value="1.0" class="w-full accent-red-500" aria-label="温度">
+    </div>
+    <div class="flex items-center gap-2">
+      <label class="flex items-center gap-1 cursor-pointer text-sm"><input type="checkbox" id="showTrail" checked class="accent-orange-500"> 軌跡表示</label>
+    </div>
+    <div class="flex gap-2">
+      <button id="btnStart" class="flex-1 bg-orange-700 hover:bg-orange-600 py-1.5 rounded text-sm font-bold" aria-label="開始">▶ 開始</button>
+      <button id="btnStop" class="flex-1 bg-gray-600 hover:bg-gray-500 py-1.5 rounded text-sm" aria-label="停止">■ 停止</button>
+      <button id="btnReset" class="flex-1 bg-gray-700 hover:bg-gray-600 py-1.5 rounded text-sm" aria-label="リセット">↺</button>
+    </div>
+  </div>
+
+  <!-- Stats -->
+  <div class="bg-gray-800 rounded-xl p-3 mb-3 grid grid-cols-3 gap-3 text-sm text-center">
+    <div><div class="text-xs text-gray-400">時間ステップ</div><div id="timeStep" class="text-orange-400 font-bold">0</div></div>
+    <div><div class="text-xs text-gray-400">平均MSD</div><div id="msdVal" class="text-yellow-400 font-bold">0.00</div></div>
+    <div><div class="text-xs text-gray-400">拡散係数 D</div><div id="diffCoeff" class="text-green-400 font-bold">0.000</div></div>
+  </div>
+
+  <!-- Canvas -->
+  <canvas id="simCanvas" class="w-full rounded-xl border border-gray-700 mb-3" aria-label="ブラウン運動キャンバス"></canvas>
+
+  <!-- MSD Chart -->
+  <div class="bg-gray-800 rounded-xl p-3">
+    <div class="text-xs text-gray-400 mb-2">平均二乗変位 (MSD) 時間推移</div>
+    <canvas id="msdChart" height="120" aria-label="MSDグラフ"></canvas>
+  </div>
+</div>
+
+<script>
+const simCanvas = document.getElementById('simCanvas');
+const ctx = simCanvas.getContext('2d');
+let running = false, animId = null;
+let particles = [], numParticles = 50, temp = 1.0;
+let timeStep = 0;
+let msdHistory = [];
+const MAX_HIST = 100;
+const TRAIL_LEN = 30;
+
+function resize() {
+  const w = simCanvas.parentElement.clientWidth - 24;
+  simCanvas.width = Math.min(w, 580);
+  simCanvas.height = Math.round(simCanvas.width * 0.65);
+}
+resize(); window.addEventListener('resize', () => { resize(); initParticles(); });
+
+class Particle {
+  constructor() {
+    this.x = simCanvas.width / 2 + (Math.random() - 0.5) * 20;
+    this.y = simCanvas.height / 2 + (Math.random() - 0.5) * 20;
+    this.ox = this.x; this.oy = this.y;
+    this.trail = [{x: this.x, y: this.y}];
+    this.hue = Math.floor(Math.random() * 360);
+  }
+  update() {
+    const sigma = Math.sqrt(2 * temp);
+    this.x += (Math.random() - 0.5) * sigma * 4;
+    this.y += (Math.random() - 0.5) * sigma * 4;
+    // Reflect off walls
+    if (this.x < 2) this.x = 2;
+    if (this.x > simCanvas.width - 2) this.x = simCanvas.width - 2;
+    if (this.y < 2) this.y = 2;
+    if (this.y > simCanvas.height - 2) this.y = simCanvas.height - 2;
+    this.trail.push({x: this.x, y: this.y});
+    if (this.trail.length > TRAIL_LEN) this.trail.shift();
+  }
+  getMSD() {
+    return (this.x - this.ox) ** 2 + (this.y - this.oy) ** 2;
+  }
+}
+
+function initParticles() {
+  numParticles = parseInt(document.getElementById('sliderParticles').value);
+  particles = [];
+  for (let i = 0; i < numParticles; i++) particles.push(new Particle());
+  timeStep = 0; msdHistory = [];
+  document.getElementById('timeStep').textContent = 0;
+  msdChart.data.labels = [];
+  msdChart.data.datasets[0].data = [];
+  msdChart.update('none');
+}
+
+function computeMSD() {
+  if (particles.length === 0) return 0;
+  return particles.reduce((s, p) => s + p.getMSD(), 0) / particles.length;
+}
+
+// Chart.js setup
+const msdChart = new Chart(document.getElementById('msdChart'), {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [{
+      label: 'MSD',
+      data: [],
+      borderColor: '#f97316',
+      backgroundColor: 'rgba(249,115,22,0.1)',
+      borderWidth: 2,
+      pointRadius: 0,
+      fill: true,
+      tension: 0.4
+    }]
+  },
+  options: {
+    responsive: true,
+    animation: false,
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { display: false },
+      y: { ticks: { color: '#9ca3af', font: {size:10} }, grid: { color: '#374151' } }
+    }
+  }
+});
+
+function step() {
+  temp = parseFloat(document.getElementById('sliderTemp').value);
+  const showTrail = document.getElementById('showTrail').checked;
+
+  ctx.fillStyle = 'rgba(2,6,23,0.4)';
+  ctx.fillRect(0, 0, simCanvas.width, simCanvas.height);
+
+  particles.forEach(p => {
+    p.update();
+    if (showTrail && p.trail.length > 1) {
+      ctx.beginPath();
+      ctx.moveTo(p.trail[0].x, p.trail[0].y);
+      for (let i = 1; i < p.trail.length; i++) {
+        const alpha = i / p.trail.length;
+        ctx.lineTo(p.trail[i].x, p.trail[i].y);
+      }
+      ctx.strokeStyle = `hsla(${p.hue},80%,60%,0.4)`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+    ctx.fillStyle = `hsl(${p.hue},80%,65%)`;
+    ctx.fill();
+  });
+
+  timeStep++;
+  document.getElementById('timeStep').textContent = timeStep;
+
+  const msd = computeMSD();
+  document.getElementById('msdVal').textContent = msd.toFixed(2);
+  // Diffusion coefficient: D = MSD / (4 * t)
+  const D = timeStep > 0 ? msd / (4 * timeStep) : 0;
+  document.getElementById('diffCoeff').textContent = D.toFixed(4);
+
+  msdHistory.push(msd);
+  if (msdHistory.length > MAX_HIST) msdHistory.shift();
+  msdChart.data.labels = msdHistory.map((_, i) => i);
+  msdChart.data.datasets[0].data = msdHistory;
+  if (timeStep % 3 === 0) msdChart.update('none');
+}
+
+function animate() {
+  if (!running) return;
+  step();
+  animId = requestAnimationFrame(animate);
+}
+
+document.getElementById('btnStart').addEventListener('click', () => { if (!running) { running = true; animate(); } });
+document.getElementById('btnStop').addEventListener('click', () => { running = false; if (animId) cancelAnimationFrame(animId); });
+document.getElementById('btnReset').addEventListener('click', () => { running = false; if (animId) cancelAnimationFrame(animId); initParticles(); ctx.clearRect(0,0,simCanvas.width,simCanvas.height); ctx.fillStyle='#020617'; ctx.fillRect(0,0,simCanvas.width,simCanvas.height); });
+document.getElementById('sliderParticles').addEventListener('change', function() { document.getElementById('numParticlesVal').textContent = this.value; running=false; if(animId)cancelAnimationFrame(animId); initParticles(); });
+document.getElementById('sliderTemp').addEventListener('input', function() { document.getElementById('tempVal').textContent = parseFloat(this.value).toFixed(1); });
+
+initParticles();
+ctx.fillStyle = '#020617';
+ctx.fillRect(0, 0, simCanvas.width, simCanvas.height);
+</script>
+</body>
+</html>
